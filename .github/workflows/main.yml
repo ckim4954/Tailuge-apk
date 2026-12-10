@@ -1,159 +1,106 @@
-name: Build APK
+name: Build Bida APK
 
 on:
-workflow_dispatch:
+  workflow_dispatch:
 
 permissions:
-contents: read
+  contents: read
 
 jobs:
-apk:
-name: Build Bida Offline APK
-runs-on: ubuntu-latest
+  build:
+    runs-on: ubuntu-latest
 
-steps:
-  - name: Checkout repository
-    uses: actions/checkout@v4
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-  - name: Setup Node.js
-    uses: actions/setup-node@v4
-    with:
-      node-version: 22
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
-  - name: Setup Java
-    uses: actions/setup-java@v4
-    with:
-      distribution: temurin
-      java-version: 21
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
 
-  - name: Extract source
-    id: source
-    shell: bash
-    run: |
-      set -euo pipefail
+      - name: Extract game source
+        shell: bash
+        run: |
+          set -e
 
-      ARCHIVE="bidaa_patched.zip"
+          test -f bidaa.zip || {
+            echo "ERROR: bidaa.zip not found in repository"
+            exit 1
+          }
 
-      if [ ! -f "$ARCHIVE" ]; then
-        ARCHIVE="bidaa.zip"
-      fi
+          mkdir -p source
+          unzip -q bidaa.zip -d source
 
-      if [ ! -f "$ARCHIVE" ]; then
-        echo "::error::Source ZIP not found"
-        exit 1
-      fi
+          PACKAGE_FILE=$(find source -name package.json \
+            -not -path '*/node_modules/*' \
+            -print -quit)
 
-      mkdir -p "$RUNNER_TEMP/game"
+          if [ -z "$PACKAGE_FILE" ]; then
+            echo "ERROR: package.json not found inside bidaa.zip"
+            exit 1
+          fi
 
-      unzip -q "$ARCHIVE" -d "$RUNNER_TEMP/game"
+          GAME_DIR=$(dirname "$PACKAGE_FILE")
+          echo "GAME_DIR=$GAME_DIR" >> "$GITHUB_ENV"
 
-      GAME_DIR="$(find "$RUNNER_TEMP/game" \
-        -name package.json \
-        -not -path '*/node_modules/*' \
-        -printf '%h\n' | head -n 1)"
+          echo "Game source: $GAME_DIR"
 
-      if [ -z "$GAME_DIR" ]; then
-        echo "::error::package.json not found"
-        find "$RUNNER_TEMP/game" -maxdepth 4 -type f
-        exit 1
-      fi
+      - name: Install dependencies and build game
+        shell: bash
+        run: |
+          set -e
+          cd "$GAME_DIR"
 
-      echo "game_dir=$GAME_DIR" >> "$GITHUB_OUTPUT"
+          corepack enable
+          yarn install
+          yarn build
 
-      echo "Found source: $GAME_DIR"
+          if [ ! -d dist ]; then
+            echo "ERROR: Build did not create dist folder"
+            exit 1
+          fi
 
-  - name: Install dependencies
-    working-directory: ${{ steps.source.outputs.game_dir }}
-    shell: bash
-    run: |
-      set -euo pipefail
+      - name: Setup Capacitor
+        shell: bash
+        run: |
+          set -e
 
-      corepack enable
-      yarn --version
-      yarn install
+          mkdir -p app/www
+          cp -r "$GAME_DIR"/dist/. app/www/
 
-  - name: Build game
-    working-directory: ${{ steps.source.outputs.game_dir }}
-    shell: bash
-    run: |
-      set -euo pipefail
+          cd app
 
-      yarn build
+          if [ -f www/home.html ] && [ -f www/index.html ]; then
+            mv www/index.html www/game.html
+            mv www/home.html www/index.html
+          fi
 
-      if [ ! -d dist ]; then
-        echo "::error::dist directory not found"
-        exit 1
-      fi
+          npm init -y
+          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
-  - name: Prepare Capacitor
-    env:
-      GAME_DIR: ${{ steps.source.outputs.game_dir }}
-    shell: bash
-    run: |
-      set -euo pipefail
+          npx cap init "Bida Offline" vn.bida.offline --web-dir www
+          npx cap add android
 
-      mkdir -p app/www
-      cp -a "$GAME_DIR/dist/." app/www/
+      - name: Build Android APK
+        shell: bash
+        run: |
+          set -e
+          cd app
 
-      if [ -f app/www/home.html ] && [ -f app/www/index.html ]; then
-        mv app/www/index.html app/www/game.html
-        mv app/www/home.html app/www/index.html
-      fi
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
 
-      cd app
-
-      npm init -y
-
-      npm install --no-audit --no-fund \
-        @capacitor/core@7 \
-        @capacitor/cli@7 \
-        @capacitor/android@7
-
-      npx cap init "Bida Offline" vn.bida.offline --web-dir www
-
-      npx cap add android
-
-      npx cap sync android
-
-  - name: Configure Android
-    shell: bash
-    run: |
-      set -euo pipefail
-
-      MANIFEST="app/android/app/src/main/AndroidManifest.xml"
-
-      if [ ! -f "$MANIFEST" ]; then
-        echo "::error::AndroidManifest.xml not found"
-        exit 1
-      fi
-
-      sed -i \
-        's/<activity /<activity android:screenOrientation="sensorLandscape" /' \
-        "$MANIFEST"
-
-      chmod +x app/android/gradlew
-
-  - name: Build APK
-    working-directory: app/android
-    shell: bash
-    run: |
-      set -euo pipefail
-
-      ./gradlew --no-daemon assembleDebug
-
-      APK="app/build/outputs/apk/debug/app-debug.apk"
-
-      if [ ! -f "$APK" ]; then
-        echo "::error::APK not generated"
-        exit 1
-      fi
-
-      ls -lh "$APK"
-
-  - name: Upload APK
-    uses: actions/upload-artifact@v4
-    with:
-      name: Bida-Offline-APK
-      path: app/android/app/build/outputs/apk/debug/app-debug.apk
-      if-no-files-found: error
-      retention-days: 14
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: bida-apk
+          path: app/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
