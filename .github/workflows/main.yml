@@ -11,7 +11,7 @@ jobs:
         with: { distribution: temurin, java-version: 21 }
       - name: Build game
         run: |
-          unzip -q bida.zip -d game && cd game
+          unzip -q bidaa.zip -d game && cd game
           corepack enable
           yarn install --mode=skip-build
           yarn build
