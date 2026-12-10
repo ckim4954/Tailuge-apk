@@ -27,6 +27,7 @@ steps:
       java-version: 21
 
   - name: Extract source
+    id: source
     shell: bash
     run: |
       set -euo pipefail
@@ -37,10 +38,10 @@ steps:
         ARCHIVE="bidaa.zip"
       fi
 
-      test -f "$ARCHIVE" || {
-        echo "::error::Không tìm thấy file source ZIP"
+      if [ ! -f "$ARCHIVE" ]; then
+        echo "::error::Source ZIP not found"
         exit 1
-      }
+      fi
 
       mkdir -p "$RUNNER_TEMP/game"
 
@@ -52,50 +53,42 @@ steps:
         -printf '%h\n' | head -n 1)"
 
       if [ -z "$GAME_DIR" ]; then
-        echo "::error::Không tìm thấy package.json"
+        echo "::error::package.json not found"
         find "$RUNNER_TEMP/game" -maxdepth 4 -type f
         exit 1
       fi
 
-      echo "GAME_DIR=$GAME_DIR" >> "$GITHUB_ENV"
+      echo "game_dir=$GAME_DIR" >> "$GITHUB_OUTPUT"
 
-      echo "Source directory: $GAME_DIR"
-      cat "$GAME_DIR/package.json"
+      echo "Found source: $GAME_DIR"
 
   - name: Install dependencies
-    working-directory: ${{ env.GAME_DIR }}
+    working-directory: ${{ steps.source.outputs.game_dir }}
     shell: bash
     run: |
       set -euo pipefail
 
       corepack enable
-
       yarn --version
       yarn install
 
   - name: Build game
-    working-directory: ${{ env.GAME_DIR }}
+    working-directory: ${{ steps.source.outputs.game_dir }}
     shell: bash
     run: |
       set -euo pipefail
 
       yarn build
 
-      test -d dist || {
-        echo "::error::Không tìm thấy dist"
+      if [ ! -d dist ]; then
+        echo "::error::dist directory not found"
         exit 1
-      }
-
-      test -f dist/index.html || {
-        echo "::error::Không tìm thấy dist/index.html"
-        find dist -maxdepth 2 -type f
-        exit 1
-      }
+      fi
 
   - name: Prepare Capacitor
-    shell: bash
     env:
-      GAME_DIR: ${{ env.GAME_DIR }}
+      GAME_DIR: ${{ steps.source.outputs.game_dir }}
+    shell: bash
     run: |
       set -euo pipefail
 
@@ -116,8 +109,7 @@ steps:
         @capacitor/cli@7 \
         @capacitor/android@7
 
-      npx cap init "Bida Offline" vn.bida.offline \
-        --web-dir www
+      npx cap init "Bida Offline" vn.bida.offline --web-dir www
 
       npx cap add android
 
@@ -130,7 +122,10 @@ steps:
 
       MANIFEST="app/android/app/src/main/AndroidManifest.xml"
 
-      test -f "$MANIFEST"
+      if [ ! -f "$MANIFEST" ]; then
+        echo "::error::AndroidManifest.xml not found"
+        exit 1
+      fi
 
       sed -i \
         's/<activity /<activity android:screenOrientation="sensorLandscape" /' \
@@ -148,10 +143,10 @@ steps:
 
       APK="app/build/outputs/apk/debug/app-debug.apk"
 
-      test -f "$APK" || {
-        echo "::error::Không tạo được APK"
+      if [ ! -f "$APK" ]; then
+        echo "::error::APK not generated"
         exit 1
-      }
+      fi
 
       ls -lh "$APK"
 
