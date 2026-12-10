@@ -12,27 +12,21 @@ name: Build Bida Offline APK
 runs-on: ubuntu-latest
 
 steps:
-  # 1. Checkout repository
-  - name: Checkout source
+  - name: Checkout repository
     uses: actions/checkout@v4
 
-  # 2. Setup Node.js
   - name: Setup Node.js
     uses: actions/setup-node@v4
     with:
       node-version: 22
 
-  # 3. Setup Java
   - name: Setup Java
     uses: actions/setup-java@v4
     with:
       distribution: temurin
       java-version: 21
-      cache: gradle
 
-  # 4. Extract source ZIP
-  - name: Extract game source
-    id: source
+  - name: Extract source
     shell: bash
     run: |
       set -euo pipefail
@@ -43,106 +37,71 @@ steps:
         ARCHIVE="bidaa.zip"
       fi
 
-      if [ ! -f "$ARCHIVE" ]; then
-        echo "::error::Không tìm thấy bidaa_patched.zip hoặc bidaa.zip"
-        ls -la
+      test -f "$ARCHIVE" || {
+        echo "::error::Không tìm thấy file source ZIP"
         exit 1
-      fi
+      }
 
-      mkdir -p "$RUNNER_TEMP/game-source"
+      mkdir -p "$RUNNER_TEMP/game"
 
-      unzip -q "$ARCHIVE" -d "$RUNNER_TEMP/game-source"
+      unzip -q "$ARCHIVE" -d "$RUNNER_TEMP/game"
 
-      echo "Searching package.json..."
+      GAME_DIR="$(find "$RUNNER_TEMP/game" \
+        -name package.json \
+        -not -path '*/node_modules/*' \
+        -printf '%h\n' | head -n 1)"
 
-      mapfile -t FOUND < <(
-        find "$RUNNER_TEMP/game-source" \
-          -name package.json \
-          -not -path '*/node_modules/*' \
-          -printf '%h\n'
-      )
-
-      if [ "${#FOUND[@]}" -eq 0 ]; then
+      if [ -z "$GAME_DIR" ]; then
         echo "::error::Không tìm thấy package.json"
-        find "$RUNNER_TEMP/game-source" -maxdepth 4 -type f
+        find "$RUNNER_TEMP/game" -maxdepth 4 -type f
         exit 1
       fi
 
-      GAME_DIR="${FOUND[0]}"
+      echo "GAME_DIR=$GAME_DIR" >> "$GITHUB_ENV"
 
-      if [ ! -f "$GAME_DIR/yarn.lock" ]; then
-        echo "::error::Không tìm thấy yarn.lock tại $GAME_DIR"
-        exit 1
-      fi
+      echo "Source directory: $GAME_DIR"
+      cat "$GAME_DIR/package.json"
 
-      echo "game_dir=$GAME_DIR" >> "$GITHUB_OUTPUT"
-
-      echo "Found game source: $GAME_DIR"
-      ls -la "$GAME_DIR"
-
-  # 5. Setup Yarn
-  - name: Setup Yarn
-    working-directory: ${{ steps.source.outputs.game_dir }}
+  - name: Install dependencies
+    working-directory: ${{ env.GAME_DIR }}
     shell: bash
     run: |
       set -euo pipefail
 
       corepack enable
 
-      echo "Node version:"
-      node --version
-
-      echo "Corepack version:"
-      corepack --version
-
-      echo "Yarn version:"
       yarn --version
-
-  # 6. Install dependencies
-  - name: Install dependencies
-    working-directory: ${{ steps.source.outputs.game_dir }}
-    shell: bash
-    run: |
-      set -euo pipefail
-
       yarn install
 
-  # 7. Build game
   - name: Build game
-    working-directory: ${{ steps.source.outputs.game_dir }}
+    working-directory: ${{ env.GAME_DIR }}
     shell: bash
     run: |
       set -euo pipefail
 
       yarn build
 
-      if [ ! -d dist ]; then
-        echo "::error::Không tìm thấy thư mục dist sau khi build"
+      test -d dist || {
+        echo "::error::Không tìm thấy dist"
         exit 1
-      fi
+      }
 
-      if [ ! -f dist/index.html ]; then
-        echo "::error::dist/index.html không tồn tại"
+      test -f dist/index.html || {
+        echo "::error::Không tìm thấy dist/index.html"
         find dist -maxdepth 2 -type f
         exit 1
-      fi
+      }
 
-      echo "Game build successful"
-      du -sh dist
-
-  # 8. Setup Capacitor Android
-  - name: Package Android project
-    env:
-      GAME_DIR: ${{ steps.source.outputs.game_dir }}
+  - name: Prepare Capacitor
     shell: bash
+    env:
+      GAME_DIR: ${{ env.GAME_DIR }}
     run: |
       set -euo pipefail
 
       mkdir -p app/www
-
       cp -a "$GAME_DIR/dist/." app/www/
 
-      # Chuyển home.html thành trang khởi động
       if [ -f app/www/home.html ] && [ -f app/www/index.html ]; then
         mv app/www/index.html app/www/game.html
         mv app/www/home.html app/www/index.html
@@ -157,59 +116,45 @@ steps:
         @capacitor/cli@7 \
         @capacitor/android@7
 
-      npx cap init "Bida Offline" vn.bida.offline --web-dir www
+      npx cap init "Bida Offline" vn.bida.offline \
+        --web-dir www
 
       npx cap add android
 
       npx cap sync android
 
-  # 9. Configure Android
   - name: Configure Android
-    working-directory: app
     shell: bash
     run: |
       set -euo pipefail
 
-      MANIFEST="android/app/src/main/AndroidManifest.xml"
+      MANIFEST="app/android/app/src/main/AndroidManifest.xml"
 
-      if [ ! -f "$MANIFEST" ]; then
-        echo "::error::AndroidManifest.xml không tồn tại"
-        exit 1
-      fi
+      test -f "$MANIFEST"
 
-      # Landscape orientation
       sed -i \
         's/<activity /<activity android:screenOrientation="sensorLandscape" /' \
         "$MANIFEST"
 
-      chmod +x android/gradlew
+      chmod +x app/android/gradlew
 
-  # 10. Build APK
-  - name: Build Debug APK
+  - name: Build APK
     working-directory: app/android
     shell: bash
     run: |
       set -euo pipefail
 
-      java -version
-      ./gradlew --version
-
-      ./gradlew \
-        --no-daemon \
-        --stacktrace \
-        assembleDebug
+      ./gradlew --no-daemon assembleDebug
 
       APK="app/build/outputs/apk/debug/app-debug.apk"
 
-      if [ ! -f "$APK" ]; then
-        echo "::error::APK không được tạo"
+      test -f "$APK" || {
+        echo "::error::Không tạo được APK"
         exit 1
-      fi
+      }
 
-      echo "APK successfully generated"
       ls -lh "$APK"
 
-  # 11. Upload APK
   - name: Upload APK
     uses: actions/upload-artifact@v4
     with:
@@ -217,15 +162,3 @@ steps:
       path: app/android/app/build/outputs/apk/debug/app-debug.apk
       if-no-files-found: error
       retention-days: 14
-
-  # 12. Upload build logs if failed
-  - name: Upload diagnostic logs
-    if: failure()
-    uses: actions/upload-artifact@v4
-    with:
-      name: Bida-Build-Diagnostics
-      path: |
-        app/android/**/*.log
-        app/android/**/build/reports/
-      if-no-files-found: ignore
-      retention-days: 7
